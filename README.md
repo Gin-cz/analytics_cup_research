@@ -1,16 +1,10 @@
 # DefendFlow: Optimizing Defensive Runs through Generative Flow Matching
 
-## Abstract
-
-**How valuable is a defensive run against an attack that never happened?** DefendFlow evaluates defensive positioning under alternative attacking decisions. Using generative flow matching, we simulate counterfactual interventions, such as replacing a carry with a pass, and identify feasible defensive runs that minimize **Team Gap**, a measure of collective defensive exposure.
-
 ## Introduction
 
-Much of defensive analysis starts with what happened on the pitch. [VAEP](https://arxiv.org/abs/1802.07127) credits actions that reduce the estimated risk of conceding. [Forcher et al.](https://doi.org/10.1080/24733938.2022.2158213) use tracking data to measure pressure on the ball carrier and nearby attackers.
+**How valuable is a defensive run against an attack that never happened?** [DEFCON](https://arxiv.org/abs/2512.10355) credits defenders for discouraging passes. If the pass came anyway, could the defender close down the receiver without leaving space elsewhere?
 
-A full-back tracking a winger may discourage a pass, leaving the ball carrier to dribble on. [DEFCON](https://arxiv.org/abs/2512.10355) credits defenders for deterring dangerous options.
-
-If the pass came anyway, could the full-back pressure the winger at first touch without leaving the middle open?
+DefendFlow uses generative flow matching to simulate alternative attacking decisions, such as replacing a carry with a pass. It compares feasible defensive runs and selects the one that minimizes **Team Gap**, a measure of collective defensive exposure.
 
 ## Method
 
