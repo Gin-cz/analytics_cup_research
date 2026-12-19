@@ -2,9 +2,11 @@
 
 ## Introduction
 
-**How valuable is a defensive run against an attack that never happened?** [DEFCON](https://arxiv.org/abs/2512.10355) credits defenders for discouraging passes. If the pass came anyway, could the defender close down the receiver without leaving space elsewhere?
+**How valuable is a defensive run against an attack that never happened?**
 
-DefendFlow uses generative flow matching to simulate alternative attacking decisions, such as replacing a carry with a pass. It compares feasible defensive runs and selects the one that minimizes **Team Gap**, a measure of collective defensive exposure.
+We value a run by how much it would improve team coverage against that attack. Closing down a receiver, for example, helps only if the extra pressure outweighs the risk of leaving space elsewhere.
+
+DefendFlow uses generative flow matching to simulate alternative attacking decisions, such as replacing a carry with a pass. For each simulated attack, we compare the defender’s predicted run with feasible alternatives and select the one that yields the largest reduction in **Team Gap**, our measure of collective defensive exposure.
 
 ## Method
 
