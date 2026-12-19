@@ -14,35 +14,39 @@ If the pass came anyway, could the full-back pressure the winger at first touch 
 
 ## Method
 
-DefendFlow separates two interventions. We change the **attacking decision** to simulate alternative futures, then hold the attack fixed and optimize **one defender’s run** for team coverage.
+We vary the **attack**, then optimize **one defender’s run**.
 
-### 1. Distribution paths for interventions
+### 1. A distribution path from carry to pass
 
-Fix the tracking history $H$. Given attack condition $c_\lambda$ and noise $Z$, the model generates joint trajectories $Y_\lambda = G_\theta(H,c_\lambda,Z)$ for 22 players and the ball. Their distribution $P_\lambda$ traces a path as $\lambda$ varies from 0 to 1.
+Each decision can unfold in many ways. From the same match history $H$, we model two **distributions of possible plays**. $P_0$ describes #17 carrying the ball and $P_1$ a pass attempt to #19.
 
 $$
-P_0 \longrightarrow P_\lambda \longrightarrow P_1
+P_0\longrightarrow\cdots\longrightarrow P_{0.5}\longrightarrow\cdots\longrightarrow P_1
 $$
 
-For a carry ($P_0$) versus a pass attempt ($P_1$), we interpolate action embeddings as $e_\lambda = (1-\lambda)e_0 + \lambda e_1$ and scale receiver cues by $\lambda$.
+**Vary $\lambda$ from 0 to 1** to trace a continuous path between them. The attack condition $c_\lambda$ blends carry and pass embeddings $e_\lambda=(1-\lambda)e_0+\lambda e_1$ and scales receiver cues by $\lambda$.
 
-**What does $P_{0.5}$ mean?** There is no “half-pass” in football. Each draw from $P_{0.5}$ is a complete play. Equal embedding weights do not imply a 50% chance of passing.
+**Fix $\lambda$ and vary the noise $Z$** to sample complete plays $Y_\lambda=G_\theta(H,c_\lambda,Z)$ from $P_\lambda$. The centre panel shows one play from the intermediate distribution $P_{0.5}$.
 
-![Joint trajectories of players and the ball from carry to pass.](assets/trajectories.png)
+![Nine joint forecasts from carry to pass.](assets/trajectories.png)
 
-**Figure 1.** All nine panels share noise draw 25. Follow the ball (black) and defender (blue) through the midpoint $P_{0.5}$.
+**Figure 1.** Follow the ball (black) and defender (blue) left to right, row by row. All panels share $Z$ (draw 25). At 2.1 seconds, the ball gets progressively closer to #19 while #21 stays near #17.
 
-The [other five interventions](EVENTS.md) change the receiver, replace carries or passes with shots, or vary pass or shot timing.
+[Five other interventions](EVENTS.md) vary the receiver, action or timing.
 
 ### 2. Conditional flow matching
 
-A frozen Transformer proposes trajectories. Our [flow model](src/generators/flow_matching.py) learns joint velocity corrections. Let $D$ be the normalized, clipped difference between observed and proposed velocities over 0.4-second intervals. For each labelled attack $c$, we sample Gaussian noise $Z$ and uniform flow time $\tau \in [0,1]$.
+We generate many plays around one baseline forecast. A [Transformer](src/generators/transformer.py) predicts all 22 players and the ball given $H$ and $c_\lambda$. We freeze its weights and train the [flow](src/generators/flow_matching.py) to model joint velocity corrections.
+
+**Training** uses labelled carries and passes ($\lambda\in\{0,1\}$), Gaussian noise $Z$ and uniform flow time $\tau\in[0,1]$. Let $D$ denote the normalized, clipped difference between observed and predicted velocities over 0.4-second intervals.
 
 $$
-X_\tau=(1-\tau)Z+\tau D,\qquad \mathcal{L}=\mathbb{E}\big\|v_\theta(X_\tau,\tau,H,c)-(D-Z)\big\|_W^2
+X_\tau=(1-\tau)Z+\tau D,\qquad \mathcal{L}=\mathbb{E}\big\|v_\theta(X_\tau,\tau,H,c_\lambda)-(D-Z)\big\|_W^2
 $$
 
-The field predicts $D-Z$, weighted by detection, ball proximity and object type ($W$). The event model gives shots extra weight. At inference, $\lambda$ fixes the attack while 12 Euler steps in $\tau$ transform noise into velocity corrections.
+$W$ reflects detection, ball proximity and object type, with extra shot weighting in the event model.
+
+**Generation.** Holding $\lambda$ fixed, we advance $\tau$ from 0 to 1 in 12 Euler steps, turning noise into joint velocity corrections.
 
 ### 3. Team Gap
 
@@ -66,17 +70,28 @@ We minimize $J_p$ over feasible runs, including the original run. Here $\bar{g}$
 
 ## Results
 
-Of 20 SkillCorner A-League matches, 16 were used for training, three for validation and one for testing. Across 548 test sequences with known actions, averaging eight forecasts gave two-second average displacement errors of **0.72 m for players and 1.73 m for the ball** versus 1.03 m and 3.24 m under constant velocity.
+### Forecast accuracy
 
-In the match, Perth’s #17 attempted a pass to #19. From one second before the pass, we simulated both that decision and a continued carry. We then tested whether Brisbane’s #21 could close down #19 without leaving a gap elsewhere.
+We split 20 SkillCorner A-League matches into training (16), validation (3) and test (1). Across 548 test sequences with known actions, averaging eight forecasts gave two-second average displacement errors of **0.72 m for players and 1.73 m for the ball**, versus 1.03 m and 3.24 m under constant velocity.
 
-![Carry and pass forecasts above the simulated response and the weighted plan.](assets/intervention.png)
+### Should Brisbane’s #21 close down #19?
 
-**Figure 2.** At 1.5 s, #19 has space to receive the pass. Green marks #21’s run. Scores are instantaneous.
+Perth’s #17 attempted a pass to #19. Starting one second earlier, we simulated both the pass and a continued carry.
 
-In draw 6, closing down #19 reduced two-second mean Team Gap from **59.94 to 53.98** at $p=0.5$. All 11 response weights favoured that run. In draw 25, teammate #26 was closer to #19. The same instruction **increased** the gap from **54.15 to 54.46**.
+![Carry, pass, defensive response and weighted plan.](assets/intervention.png)
 
-In all 32 paired draws, switching receivers (#19 to #14) shifted #21’s predicted position more than delaying the pass by one second. The event model’s median shifts at two seconds were **2.05 m and 0.63 m**, respectively. Only ten shots were held out, so shot results remain exploratory.
+**Figure 2.** At 1.5 seconds, #19 has space to receive (top right). Green shows #21’s proposed run. Scores are instantaneous.
+
+In this simulation (draw 6), closing down #19 reduced two-second mean Team Gap from **59.94 to 53.98** at $p=0.5$. All 11 tested response weights favoured this run.
+
+### Receiver or timing?
+
+In a separate [experiment](EVENTS.md), we replayed this situation with 32 different noise draws. Within each replay, the event model used the same $Z$ for four forecasts.
+
+- **Receiver.** Pass at 1.0 s to #19 or another teammate, #14.
+- **Timing.** Pass to #19 at 0.5 or 1.5 s.
+
+Switching receivers shifted #21’s predicted position more than delaying the pass in all 32 replays. Median shifts at two seconds were **2.05 m** and **0.63 m**, respectively.
 
 ## Reproduce the results
 
@@ -95,6 +110,8 @@ python -m src.report
 `run` trains and evaluates each model. `analyze` reuses the checkpoint. Open the HTML replays under `outputs/flow_matching/draw-*-paired/`. The figures use wider crops. We used Python 3.8 and PyTorch 2.4.1. For CPU, omit `--device cuda`. Draws may vary across devices.
 
 ## Conclusion and limitations
+
+Shot results remain exploratory given only ten held-out shots.
 
 **DefendFlow is generator-agnostic.** The scorer and planner work with any [generator](src/generators/base.py) that predicts joint player and ball trajectories for a specified attack. Our [implementations](src/generators/) include flow matching, a Transformer, a GVRNN and a Gaussian bridge. To simulate reactions, the generator must also accept a proposed defensive run.
 
