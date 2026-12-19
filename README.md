@@ -10,7 +10,7 @@ Much of defensive analysis starts with what happened on the pitch. [VAEP](https:
 
 A full-back tracking a winger may discourage a pass, leaving the ball carrier to dribble on. [DEFCON](https://arxiv.org/abs/2512.10355) credits defenders for deterring dangerous options.
 
-**What if the carrier had played that pass anyway?** Could the full-back pressure the winger at the first touch? Would moving earlier leave the middle open?
+If the pass came anyway, could the full-back pressure the winger at first touch without leaving the middle open?
 
 ## Method
 
@@ -66,17 +66,17 @@ We minimize $J_p$ over feasible runs, including the original run. Here $\bar{g}$
 
 ## Results
 
-**How accurate are the forecasts?** We split 20 SkillCorner A-League matches into 16 for training, three for validation and one for testing. Given the recorded action in 548 test sequences, the mean of eight forecasts achieved two-second average displacement errors of **0.72 m for players and 1.73 m for the ball**. Constant velocity gave 1.03 m and 3.24 m, respectively.
+Of 20 SkillCorner A-League matches, 16 were used for training, three for validation and one for testing. Across 548 test sequences with known actions, averaging eight forecasts gave two-second average displacement errors of **0.72 m for players and 1.73 m for the ball** versus 1.03 m and 3.24 m under constant velocity.
 
-**Receiver or timing?** In all 32 paired simulations of one play, switching receivers (#19 to #14) shifted #21’s predicted position more than delaying the pass by one second. The event model’s median shifts at two seconds were **2.05 m and 0.63 m**, respectively.
-
-**Should #21 close down #19?**
+In the match, Perth’s #17 attempted a pass to #19. From one second before the pass, we simulated both that decision and a continued carry. We then tested whether Brisbane’s #21 could close down #19 without leaving a gap elsewhere.
 
 ![Carry and pass forecasts above the simulated response and the weighted plan.](assets/intervention.png)
 
-**Figure 2.** The top row compares a carry and a pass. Warm areas show exposed space. Green marks #21’s run towards #19 below. Scores are instantaneous.
+**Figure 2.** At 1.5 s, #19 has space to receive the pass. Green marks #21’s run. Scores are instantaneous.
 
-In draw 6, closing down #19 reduced two-second mean Team Gap from **59.94 to 53.98** at $p=0.5$. All 11 tested response weights selected that run. In draw 25 from the same history, teammate #26 was closer to #19. Replaying the same instruction **increased** the gap from **54.15 to 54.46**.
+In draw 6, closing down #19 reduced two-second mean Team Gap from **59.94 to 53.98** at $p=0.5$. All 11 response weights favoured that run. In draw 25, teammate #26 was closer to #19. The same instruction **increased** the gap from **54.15 to 54.46**.
+
+In all 32 paired draws, switching receivers (#19 to #14) shifted #21’s predicted position more than delaying the pass by one second. The event model’s median shifts at two seconds were **2.05 m and 0.63 m**, respectively. Only ten shots were held out, so shot results remain exploratory.
 
 ## Reproduce the results
 
@@ -96,8 +96,6 @@ python -m src.report
 
 ## Conclusion and limitations
 
-**Check who covers the receiver before committing a second defender.** This trade-off illustrates one play. With ten held-out shots, shot results remain exploratory.
+**DefendFlow is generator-agnostic.** The scorer and planner work with any [generator](src/generators/base.py) that predicts joint player and ball trajectories for a specified attack. Our [implementations](src/generators/) include flow matching, a Transformer, a GVRNN and a Gaussian bridge. To simulate reactions, the generator must also accept a proposed defensive run.
 
-**DefendFlow is generator-agnostic.** The scorer and planner accept any attack-conditioned [joint trajectory generator](src/generators/base.py), including flow matching, a Transformer, a GVRNN and a Gaussian bridge. Simulating reactions also requires conditioning on the proposed run.
-
-**Intermediate distributions have no ground truth.** Different paths can fit the same endpoints yet suggest different runs. Endpoint accuracy alone cannot identify the optimal path.
+**The distribution path has no ground truth between its endpoints.** Match data provide examples of carries and passes, but many paths can fit both endpoints equally well while predicting different movements in between. We can rank defensive runs within a simulation, but endpoint accuracy alone cannot tell us which distribution path is optimal. How to compare and validate these paths remains an open question.
