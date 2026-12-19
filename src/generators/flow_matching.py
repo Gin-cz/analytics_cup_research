@@ -5,7 +5,8 @@ import torch.nn.functional as F
 from torch import nn
 
 from .base import Generator, speed_limit, velocity
-from .transformer import TrajectoryTransformer
+from .attack import Attack
+from .transformer import EventTransformer, TrajectoryTransformer
 
 STEPS = 12
 K = 16
@@ -22,17 +23,23 @@ class LambdaFlow(Generator):
 
     noise_shape = (K, 23, 2)
     needs_prior = True
+    prior_class = TrajectoryTransformer
+    prior_name = "transformer"
+    event_model = False
     epochs, patience, seed = 46, 10, 72238
     lr, min_lr = 0.001, 0.00006
 
     def __init__(self, width=128):
         super().__init__()
-        self.prior = TrajectoryTransformer().requires_grad_(False)
+        self.prior = self.prior_class().requires_grad_(False)
         self.embed = nn.Sequential(
             nn.Linear(32 + 32 + 32 + 32 + 32 + 16 + 12, width), nn.GELU(), nn.Linear(width, width)
         )
         self.tau = nn.Sequential(nn.Linear(5, width), nn.SiLU(), nn.Linear(width, width))
-        self.action = nn.Parameter(torch.randn(2, width) * 0.1)
+        modes = 3 if self.event_model else 2
+        self.action = nn.Parameter(torch.randn(modes, width) * 0.1)
+        if self.event_model:
+            self.timing = nn.Linear(1, width, bias=False)
         self.layers = nn.ModuleList(
             [
                 nn.TransformerEncoderLayer(
@@ -41,10 +48,10 @@ class LambdaFlow(Generator):
                 for _ in range(3)
             ]
         )
-        # Separate learned scale/offset and velocity fields for the two event types.
-        self.mod = nn.Parameter(torch.randn(3, 2, 2, width) * 0.05)
+        # Separate learned scale/offset and velocity fields per event type.
+        self.mod = nn.Parameter(torch.randn(3, modes, 2, width) * 0.05)
         self.head = nn.Sequential(
-            nn.LayerNorm(width), nn.Linear(width, width), nn.GELU(), nn.Linear(width, 64)
+            nn.LayerNorm(width), nn.Linear(width, width), nn.GELU(), nn.Linear(width, 32 * modes)
         )
         self.register_buffer("sigma", torch.ones(1, K, 23, 1))
         self.register_buffer("clock", torch.arange(1, 65).view(1, 64, 1, 1) * 0.1)
@@ -56,15 +63,20 @@ class LambdaFlow(Generator):
         self.prior.eval()
         B = len(x)
         rows = torch.arange(B, device=x.device)
-        L = lam[:, None, None]
+        event = Attack(receiver, lam) if self.event_model else None
+        L = event.kick if event else lam[:, None, None]
         start = x[:, -1]
         proposal = self.prior(x, mask, actor, receiver, lam)
         v = interval_v(proposal, start)
-        r = receiver.clamp_min(0)
         A = F.one_hot(actor, 23).float()[..., None]
-        R = F.one_hot(r, 23).float()[..., None] * L
         a = start[rows, actor, None, :]
-        target = start[rows, r, None, :]
+        if event:
+            r, R = event, receiver[..., None]
+            target = event.destination(start[:, None])
+        else:
+            r = receiver.clamp_min(0)
+            R = F.one_hot(r, 23).float()[..., None] * L
+            target = start[rows, r, None, :]
         desc = torch.cat(
             [
                 start / self.prior.scale,
@@ -89,7 +101,7 @@ class LambdaFlow(Generator):
         cand = p[:, 3::4] + 0.4 * torch.cumsum(z * self.sigma, dim=1)
         ball = cand[:, :, 22:23]
         av = cand[rows, :, a][:, :, None]
-        rv = cand[rows, :, r][:, :, None]
+        rv = (r.destination(cand) if self.event_model else cand[rows, :, r])[:, :, None]
         to_ball = ball - cand
         rel = torch.cat(
             [
@@ -104,6 +116,14 @@ class LambdaFlow(Generator):
         )
         u = self.embed(torch.cat([rel.transpose(1, 2).flatten(2), desc], -1))
         time = self.tau(torch.cat([t, t * t, (t * 3.14159).sin(), (t * 3.14159).cos(), 1 - t], 1))
+        if self.event_model:
+            g = r.modes
+            u = u + time[:, None] + g @ self.action + self.timing(r.timing)
+            for layer, mod in zip(self.layers, self.mod):
+                scale, bias = (g @ mod.flatten(1)).chunk(2, -1)
+                u = layer((1 + scale) * u + bias)
+            fields = self.head(u).reshape(len(u), 23, 3, K, 2)
+            return (g[..., None, None] * fields).sum(2).transpose(1, 2)
         g = L
         u = u + time[:, None] + self.action[0] * (1 - g) + self.action[1] * g
         for layer, mod in zip(self.layers, self.mod):
@@ -147,6 +167,9 @@ class LambdaFlow(Generator):
         weight = 0.3 + 0.7 * detected[:, 3::4].float()
         proximity = torch.exp(-(c[1] - c[1][:, 22:]).norm(dim=-1) / 9)
         e = (v - (end - start)).square().mean(-1) * weight * (1 + proximity[:, None])
+        if self.event_model:
+            item = e[:, :, :22].mean((1, 2)) + 0.13 * e[:, :, 22].mean(1)
+            return (item * (1 + 3 * inputs.action[:, 2])).mean()
         return e[:, :, :22].mean() + 0.13 * e[:, :, 22].mean()
 
     def _solve(self, inputs, z, defender=None, delta=None):
@@ -169,3 +192,12 @@ class LambdaFlow(Generator):
         count = len(offsets) + 1
         paths = self._solve(inputs.repeat(count), noise.expand(count, -1, -1, -1), defender, delta)
         return (paths[1:] - paths[:1])[:, : offsets.size(1) - 1]
+
+
+class EventFlow(LambdaFlow):
+    """Flow with action-specific fields, a kick clock and continuous outlet cues."""
+
+    prior_class = EventTransformer
+    prior_name = "event_transformer"
+    event_model = True
+    seed = 72239

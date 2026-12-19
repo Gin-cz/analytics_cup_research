@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DefendFlow · Event interventions</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#eff3f6;color:#182c44;font:15px system-ui,sans-serif;
+  display:flex;flex-direction:column;height:100vh;height:100dvh}
+nav{display:flex;align-items:center;gap:20px;padding:13px 3vw;background:white;border-bottom:1px solid #d5dee8}
+b{font-size:21px;letter-spacing:-.6px}b span{color:#164cb5}
+select,button{font:inherit;font-weight:600;color:inherit;cursor:pointer}
+select{border:1px solid #d2dbea;background:white;padding:8px;border-radius:7px}
+div{margin-left:auto;padding:3px;border-radius:9px;background:#eff3f6;display:flex}
+button{border:0;border-radius:6px;background:none;padding:8px 16px}
+button[aria-pressed="true"]{background:#164cb5;color:white}
+button[disabled]{cursor:default;color:#71859d}
+iframe{border:0;width:100%;flex:1;min-height:440px}
+p{padding:10px 3vw;margin:0}
+@media(max-width:760px){nav{gap:10px;flex-wrap:wrap}select{flex:1}div{margin:auto}button{padding:7px 11px}}
+</style>
+</head>
+<body>
+<nav aria-label="Explore scenarios">
+<b>Defend<span>Flow</span></b>
+<select aria-label="Attack comparison" id="path"></select>
+<div><button type="button">Trajectories</button><button type="button">Intervention</button></div>
+</nav>
+<p role="status" hidden></p>
+<iframe title="Forecast comparison" sandbox="allow-scripts"></iframe>
+<script>
+const pages=@PAGES@;
+const select=document.querySelector('select'), screenFrame=document.querySelector('iframe');
+const buttons=document.querySelectorAll('button'), message=document.querySelector('p');
+pages.forEach((p,i)=>select.add(new Option(p.label,String(i))));
+let mode=0, request=0;
+async function render(next){
+ const version=++request, page=pages[select.selectedIndex];
+ buttons[1].disabled=page.sources.length<2;
+ mode=page.sources[next]?next:0;
+ buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===mode)));
+ message.hidden=page.sources.length>1;
+ message.textContent='The forecast has no valid two-second reference for defensive planning.';
+ screenFrame.srcdoc='';
+ try{
+  const binary=atob(page.sources[mode]);
+  const bytes=new Uint8Array(binary.length);
+  for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+  const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const html=await new Response(stream).text();
+  if(version===request)screenFrame.srcdoc=html;
+ }catch(error){
+  message.hidden=false;
+  message.textContent='Open this file in a current browser with gzip support, or use the individual HTML files.';
+ }
+}
+select.onchange=()=>render(mode);
+buttons.forEach((b,i)=>b.onclick=()=>render(i));
+render(0);
+</script>
+</body>
+</html>

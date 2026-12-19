@@ -22,5 +22,6 @@ checkpoints/
 *.out
 *.html
 !src/viewer.html
+!src/explorer.html
 *.h5
 *.ckpt

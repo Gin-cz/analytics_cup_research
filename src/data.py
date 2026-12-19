@@ -40,6 +40,7 @@ FUTURE = 64
 ACTOR_ID = 795533
 RECEIVER_ID = 11897
 DEFENDER_ID = 560983
+RELEASE_FRAMES = (5, 10, 15)
 
 
 def paths(raw, mid):
@@ -109,7 +110,7 @@ def tracking(path, players, scale):
     return slots, xy, direct[:n], period[:n]
 
 
-def save_case(cache, players, slots, x, direct, period):
+def save_case(cache, players, slots, x, direct, period, *, with_events=False):
     # The held-out example stores history only. The pass and recipient are requested inputs.
     team = players[ACTOR_ID]["team_id"]
     present = [pid for pid, k in slots.items() if pid != 0 and np.isfinite(x[T, k]).all()]
@@ -122,8 +123,7 @@ def save_case(cache, players, slots, x, direct, period):
     pro = profiles(x[:T, order[:-1]], direct[:T, order[:-1]], period[:T])
     if not (np.isfinite(x[history][:, order]).all() and np.isfinite(pro).all() and (pro > 0).all()):
         raise ValueError("Incomplete history or motion profile")
-    np.savez_compressed(
-        cache / "case.npz",
+    case = dict(
         x=x[history][:, order],
         detect=direct[history][:, order],
         profile=pro,
@@ -131,9 +131,12 @@ def save_case(cache, players, slots, x, direct, period):
         gka=roles.index("GK"),
         gkd=roles.index("GK", 11),
     )
+    if with_events:
+        case["shirts"] = [int(players[i]["number"]) for i in ids[:-1]]
+    np.savez_compressed(cache / "case.npz", **case)
 
 
-def anchors(event, mid):
+def anchors(event, mid, *, with_events=False):
     # Targets and action labels are retrospective annotations only. No success filter.
     with event.open(encoding="utf-8-sig", newline="") as fp:
         for r in csv.DictReader(fp):
@@ -155,26 +158,32 @@ def anchors(event, mid):
                 )
                 assert a + 5 <= t <= b - 20
                 yield t, 0, -1, r
-            if (
-                b - a >= 15
-                and r["end_type"] == "pass"
-                and r["is_player_possession_end_matched"] == "True"
-                and r["player_targeted_id"].isdigit()
-            ):
-                yield b - 10, 1, int(r["player_targeted_id"]), r
+            if r["is_player_possession_end_matched"] != "True":
+                continue
+            if r["end_type"] == "pass" and r["player_targeted_id"].isdigit():
+                action, target = 1, int(r["player_targeted_id"])
+            elif with_events and r["end_type"] == "shot":
+                action, target = 2, -1
+            else:
+                continue
+            # The ball carrier must already have controlled the ball for >= 0.5 s.
+            # All offsets from the same possession stay together in its match split.
+            for ahead in (RELEASE_FRAMES if with_events else (10,)):
+                if b - ahead >= a + 5:
+                    yield b - ahead, action, target, r
 
 
-def one(mid, raw, cache):
+def one(mid, raw, cache, *, with_events=False):
     match, events, track = paths(raw, mid)
     players, scale = meta_for(match)
     slots, x, direct, period = tracking(track, players, scale)
     if mid == MID:
-        save_case(cache, players, slots, x, direct, period)
+        save_case(cache, players, slots, x, direct, period, with_events=with_events)
     available = np.isfinite(x).all(-1)
     anchors_seen = 0
     reasons = Counter()
     rows = []
-    for t, act, recv, r in anchors(events, mid):
+    for t, act, recv, r in anchors(events, mid, with_events=with_events):
         anchors_seen += 1
         start = t - HISTORY + 1
         stop = t + FUTURE + 1
@@ -189,7 +198,7 @@ def one(mid, raw, cache):
         if len(ids) != 22 or len(primary) != 11:
             reasons["lineup"] += 1
             continue
-        if actor not in primary or (act and (recv not in primary or recv == actor)):
+        if actor not in primary or (act == 1 and (recv not in primary or recv == actor)):
             reasons["actor_or_target"] += 1
             continue
         ids = primary + [pid for pid in ids if players[pid]["team_id"] != team] + [0]
@@ -198,7 +207,8 @@ def one(mid, raw, cache):
             reasons["missing_coordinates"] += 1
             continue
         goal = 0 if r["attacking_side"] == "right_to_left" else 105
-        assert int(r["frame_end"]) - t == (10 if act else max(20, int(r["frame_end"]) - t))
+        ahead = int(r["frame_end"]) - t
+        assert ahead in RELEASE_FRAMES if act else ahead >= 20
         rows.append(
             dict(
                 x=x[start:stop][:, columns].astype(np.float32),
@@ -206,20 +216,23 @@ def one(mid, raw, cache):
                 ids=ids,
                 frame=t,
                 actor=ids.index(actor),
-                target=ids.index(recv) if act else -1,
+                target=ids.index(recv) if act == 1 else -1,
                 action=act,
                 goal=goal,
                 period=per,
                 event=r["event_id"],
             )
         )
+        if with_events:
+            rows[-1]["release"] = ahead if act else 0
     if not rows or len(rows) + sum(reasons.values()) != anchors_seen:
         raise ValueError(f"No usable windows or inconsistent event count in {mid}")
     pack = {k: np.asarray([r[k] for r in rows]) for k in rows[0]}
     assert pack["x"].shape == (len(rows), 172, 23, 2)
     assert pack["detect"].shape == (len(rows), 172, 23)
-    assert np.isfinite(pack["x"]).all() and set(pack["action"]) == {0, 1}
-    assert (pack["actor"] < 11).all() and np.array_equal(pack["target"] == -1, pack["action"] == 0)
+    actions = set(pack["action"])
+    assert np.isfinite(pack["x"]).all() and {0, 1} <= actions <= ({0, 1, 2} if with_events else {0, 1})
+    assert (pack["actor"] < 11).all() and np.array_equal(pack["target"] == -1, pack["action"] != 1)
     assert all(len(set(ids)) == 23 and ids[-1] == 0 for ids in pack["ids"])
     if mid == MID:
         (k,) = np.flatnonzero((pack["frame"] == T) & (pack["action"] == 1))
@@ -232,19 +245,48 @@ def one(mid, raw, cache):
     tmp = output.with_suffix(".part.npz")
     np.savez_compressed(tmp, **pack)
     tmp.replace(output)
-    passed = int(pack["action"].sum())
+    passed = int((pack["action"] == 1).sum())
 
     print(mid, len(rows), "windows,", passed, "passes, excluded", dict(reasons), flush=True)
     return len(rows)
 
 
-def prepare(raw, cache, workers=1):
+def _prepare(raw, cache, workers, with_events):
     raw, cache = Path(raw), Path(cache)
     ids = TRAIN + DEV + TEST
     for mid in ids:
         tuple(paths(raw, mid))
+        output = cache / f"{mid}.npz"
+        if output.is_file():
+            with np.load(output, allow_pickle=False) as old:
+                if ("release" in old.files) != with_events:
+                    raise ValueError("Use separate cache folders for event and carry/pass windows")
+    if (cache / "case.npz").is_file():
+        with np.load(cache / "case.npz", allow_pickle=False) as old:
+            if ("shirts" in old.files) != with_events:
+                raise ValueError("Use separate cache folders for event and carry/pass windows")
     cache.mkdir(exist_ok=True, parents=True)
-    extract = partial(one, raw=raw, cache=cache)
+    extract = partial(one, raw=raw, cache=cache, with_events=with_events)
     with ProcessPoolExecutor(max_workers=workers) as pool:
         counts = list(pool.map(extract, ids))
     print(sum(counts), "windows from", len(counts), "matches")
+
+
+def prepare(raw, cache, workers=1):
+    """Original carry and +1 s pass experiment."""
+    _prepare(raw, cache, workers, with_events=False)
+
+
+def prepare_events(raw, cache, workers=1):
+    """Carry (0), pass (1) or shot (2). Release is in 10 Hz frames, zero for carry."""
+    _prepare(raw, cache, workers, with_events=True)
+    for split, matches in (("train", TRAIN), ("dev", DEV), ("test", TEST)):
+        counts = Counter()
+        unique = Counter()
+        for mid in matches:
+            with np.load(Path(cache) / f"{mid}.npz", allow_pickle=False) as z:
+                action, release = z["action"], z["release"]
+                counts.update(zip(action.tolist(), release.tolist()))
+                unique.update(a for a, _ in set(zip(action.tolist(), z["event"].tolist())))
+        print(split, "windows by (action, release)", dict(sorted(counts.items())))
+        print(split, "distinct possessions by action", dict(sorted(unique.items())))

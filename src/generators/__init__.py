@@ -2,9 +2,9 @@
 
 from .base import Condition, Generator
 from .bridge import GaussianBridge
-from .flow_matching import LambdaFlow
+from .flow_matching import EventFlow, LambdaFlow
 from .gvrnn import GraphVRNN
-from .transformer import TrajectoryTransformer
+from .transformer import EventTransformer, TrajectoryTransformer
 
 GENERATORS = {
     "flow_matching": LambdaFlow,
@@ -13,4 +13,7 @@ GENERATORS = {
     "bridge": GaussianBridge,
 }
 
-__all__ = ["Condition", "Generator", "GENERATORS"]
+EVENT_MODELS = {"event_transformer": EventTransformer, "event_flow": EventFlow}
+ALL_MODELS = {**GENERATORS, **EVENT_MODELS}
+
+__all__ = ["Condition", "Generator", "GENERATORS", "EVENT_MODELS", "ALL_MODELS"]

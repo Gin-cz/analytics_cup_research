@@ -7,15 +7,20 @@ import numpy as np
 import torch
 
 from .data import DEV, FUTURE, HISTORY, PITCH, TEST, TRAIN
-from .generators import GENERATORS, Condition
+from .generators import ALL_MODELS, EVENT_MODELS, Condition
+from .generators.attack import labelled
 from .generators.base import velocity
 
 
-def load_matches(cache, ids, device):
+def load_matches(cache, ids, device, events=False):
     keys = ("x", "detect", "action", "actor", "target", "goal")
+    if events:
+        keys += ("release",)
     values = {key: [] for key in keys}
     for mid in ids:
         with np.load(cache / f"{mid}.npz", allow_pickle=False) as raw:
+            if ("release" in raw) != events:
+                raise ValueError("Wrong data schema. Rebuild the cache for this generator.")
             for key in keys:
                 values[key].append(raw[key])
     data = {
@@ -24,7 +29,14 @@ def load_matches(cache, ids, device):
     x = data["x"]
     x -= x.new_tensor(PITCH / 2)
     x[..., 0] *= torch.where(data["goal"] == 0, 1.0, -1.0)[:, None, None]
-    if not x.isfinite().all() or not ((data["action"] == 0) == (data["target"] == -1)).all():
+    action, receiver = data["action"], data["target"]
+    legal = (action >= 0) & (action <= (2 if events else 1))
+    outlet = (receiver >= 0) & (receiver < 11) & (receiver != data["actor"])
+    legal &= torch.where(action == 1, outlet, receiver == -1)
+    if events:
+        t = data["release"]
+        legal &= torch.where(action == 0, t == 0, (t == 5) | (t == 10) | (t == 15))
+    if not x.isfinite().all() or not legal.all():
         raise ValueError("Invalid coordinates or receiver labels")
     return data
 
@@ -46,6 +58,8 @@ def batches(data, size, augment=False):
             data["target"][i],
             data["action"][i].float(),
         )
+        if "release" in data:
+            condition = labelled(condition, data["release"][i])
         yield condition, x[:, HISTORY:], data["detect"][i, HISTORY:]
 
 
@@ -61,7 +75,7 @@ def read_weights(name, path, device):
 
 
 def restore(name, path, device):
-    model = GENERATORS[name]().to(device)
+    model = ALL_MODELS[name]().to(device)
     model.load_state_dict(read_weights(name, path, device))
     return model.eval()
 
@@ -76,16 +90,17 @@ def validation_loss(model, data, device):
 
 
 def fit(name, cache, root, device):
-    cls = GENERATORS[name]
-    prior_path = checkpoint(root, "transformer")
+    cls = ALL_MODELS[name]
+    prior = getattr(cls, "prior_name", "transformer")
+    prior_path = checkpoint(root, prior)
     if cls.needs_prior and not prior_path.exists():
-        fit("transformer", cache, root, device)
+        fit(prior, cache, root, device)
     torch.manual_seed(cls.seed)
     torch.backends.cuda.matmul.allow_tf32 = True
     model = cls().to(device)
     if cls.needs_prior:
-        model.prior.load_state_dict(read_weights("transformer", prior_path, device))
-    train = load_matches(cache, TRAIN, device)
+        model.prior.load_state_dict(read_weights(prior, prior_path, device))
+    train = load_matches(cache, TRAIN, device, name in EVENT_MODELS)
     model.calibrate(batches(train, 192))
     path = checkpoint(root, name)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -110,7 +125,7 @@ def fit(name, cache, root, device):
     if cls.epochs == 0:
         save(0, None)
         return
-    dev = load_matches(cache, DEV, device)
+    dev = load_matches(cache, DEV, device, name in EVENT_MODELS)
     params = [p for p in model.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(params, lr=cls.lr, weight_decay=0.01)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, cls.epochs, eta_min=cls.min_lr)
@@ -148,7 +163,8 @@ def write_csv(path, records):
 def evaluate(model, name, cache, out, device):
     """No selection on the held-out match. Only directly detected targets count."""
     model.eval()
-    data = load_matches(cache, TEST, device)
+    torch.backends.cuda.matmul.allow_tf32 = False
+    data = load_matches(cache, TEST, device, name in EVENT_MODELS)
     rng = torch.Generator(device=device).manual_seed(74444)
     errors = {}
     count = 8 if model.noise_shape != (0,) else 1
@@ -168,10 +184,14 @@ def evaluate(model, name, cache, out, device):
     observed = data["detect"][:, HISTORY:].cpu().numpy()
     for label, items in errors.items():
         distance = np.concatenate(items)
-        for action in ("all", "carry", "pass"):
-            sel = (
-                np.ones(len(actions), bool) if action == "all" else actions == int(action == "pass")
-            )
+        groups = {"all": np.ones(len(actions), bool), "carry": actions == 0, "pass": actions == 1}
+        if "release" in data:
+            release = data["release"].cpu().numpy()
+            groups["shot"] = actions == 2
+            for k in ("pass", "shot"):
+                for delay in (5, 10, 15):
+                    groups[f"{k}_{delay / 10:.1f}s"] = groups[k] & (release == delay)
+        for action, sel in groups.items():
             for t in (10, 20, FUTURE):
                 row = dict(model=label, action=action, windows=int(sel.sum()), seconds=t / 10)
                 for entity, slots in (("player", slice(0, 22)), ("ball", 22)):

@@ -5,15 +5,20 @@ import torch.nn.functional as F
 from torch import nn
 
 from .base import Generator, speed_limit, velocity
+from .attack import Attack
 
 
 class TrajectoryTransformer(Generator):
+    event_model = False
+
     def __init__(self, width=96):
         super().__init__()
         self.hist = nn.Sequential(nn.Linear(108 * 3, 64), nn.GELU(), nn.Linear(64, 32))
         self.state = nn.Sequential(nn.Linear(24, 96), nn.GELU(), nn.Linear(96, 64))
         self.proj = nn.Linear(96, width)
-        self.action = nn.Parameter(torch.randn(2, width) * 0.055)
+        self.action = nn.Parameter(torch.randn(3 if self.event_model else 2, width) * 0.055)
+        if self.event_model:
+            self.timing = nn.Linear(1, width, bias=False)
         layer = nn.TransformerEncoderLayer(
             width, 4, 192, 0.08, "gelu", batch_first=True, norm_first=True
         )
@@ -37,13 +42,18 @@ class TrajectoryTransformer(Generator):
         B = len(x)
         assert x.shape[1:] == (108, 23, 2)
         row = torch.arange(B, device=x.device)
-        L = lam.view(B, 1, 1)
+        event = Attack(target, lam) if self.event_model else None
+        L = event.kick if event else lam.view(B, 1, 1)
         X = x[:, -1]
         V = velocity(x)
         A = F.one_hot(actor, 23).float().unsqueeze(-1)
-        R = F.one_hot(target.clamp_min(0), 23).float().unsqueeze(-1) * L
         ia = X[row, actor].unsqueeze(1)
-        ir = X[row, target.clamp_min(0)].unsqueeze(1)
+        if event:
+            R = target[..., None]
+            ir = event.destination(X[:, None])
+        else:
+            R = F.one_hot(target.clamp_min(0), 23).float().unsqueeze(-1) * L
+            ir = X[row, target.clamp_min(0)].unsqueeze(1)
         delta = (x - X[:, None]).transpose(1, 2)
         hh = self.hist(
             torch.cat(
@@ -73,7 +83,10 @@ class TrajectoryTransformer(Generator):
             -1,
         )
         tok = self.proj(torch.cat([hh, self.state(state)], -1))
-        tok = tok + self.action[0] * (1 - L) + self.action[1] * L
+        if event:
+            tok = tok + event.modes @ self.action + self.timing(event.timing)
+        else:
+            tok = tok + self.action[0] * (1 - L) + self.action[1] * L
         enc = self.blocks(tok)
         # Player output: 16 velocity corrections per entity, expanded to 10 Hz.
         t = self.times
@@ -88,16 +101,23 @@ class TrajectoryTransformer(Generator):
         players = X[:, None, :22] + 0.1 * vp.cumsum(dim=1)
         # A moving-origin ball decoder. Learn residual motion, flight speed and range.
         va = enc[row, actor]
-        vr = enc[row, target.clamp_min(0)]
-        out = self.ball(torch.cat([enc[:, 22], va, va + (vr - va) * lam[:, None]], -1))
+        if event:
+            receive = (enc * R).sum(1) + va * (1 - event.modes[:, 0, 1:2])
+            future_target = event.destination(players)
+            release = event.release
+        else:
+            vr = enc[row, target.clamp_min(0)]
+            receive = va + (vr - va) * lam[:, None]
+            future_target = players[row, :, target.clamp_min(0)]
+            release = 1.0
+        out = self.ball(torch.cat([enc[:, 22], va, receive], -1))
         carry = players[row, :, actor]
         origin = carry + (X[:, 22:] - ia) * torch.exp(-t / 0.65)
-        future_target = players[row, :, target.clamp_min(0)]
         delta_target = future_target - origin
         span = delta_target.norm(dim=-1, keepdim=True).clamp_min(1.0)
         speed = 7 + 18 * torch.sigmoid(out[:, 32:33, None])
         range_factor = 0.45 + 0.85 * torch.sigmoid(out[:, 33:34, None])
-        flight = 1 - torch.exp(-(((t - 1.0).clamp_min(0) * speed / span) ** 1.4))
+        flight = 1 - torch.exp(-(((t - release).clamp_min(0) * speed / span) ** 1.4))
         residual = 4.5 * torch.tanh(out[:, :32].reshape(B, 16, 2)).repeat_interleave(4, 1)
         ball = origin + L * range_factor * flight * delta_target + 0.1 * residual.cumsum(dim=1)
         return torch.cat((players, ball.unsqueeze(2)), 2)
@@ -111,4 +131,15 @@ class TrajectoryTransformer(Generator):
         cost = torch.sqrt(err**2 + 0.15**2) - 0.15
         wt = 1 / (torch.arange(1, 65, device=pred.device) * 0.1 + 0.5)
         v = cost * (0.25 + 0.75 * detected.float()) * wt[None, :, None]
+        if self.event_model:
+            weight = 1 + 3 * inputs.action[:, 2]
+            item = v[:, :, :22].mean((1, 2)) + 0.24 * v[:, :, 22].mean(1)
+            return (item * weight).mean()
         return v[:, :, :22].mean() + 0.24 * v[:, :, 22].mean()
+
+
+class EventTransformer(TrajectoryTransformer):
+    """Prior trained on carries, targeted passes and shot attempts at three delays."""
+
+    event_model = True
+    seed = 71128

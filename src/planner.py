@@ -7,7 +7,7 @@ from itertools import product
 
 import numpy as np
 
-from .defense import LIMIT, evaluate, rolling
+from .defense import LIMIT, evaluate, evaluate_event, rolling
 from .ownership import owners
 
 DT = 0.1
@@ -80,19 +80,22 @@ def score(scene, history, profile, meta):
     reason = exclusion(scene, meta)
     if reason:
         return reason, None
-    metrics = evaluate(scene, history, profile, meta, meta["actor"], meta["receiver"], 1.0)
+    if "end_event" in meta:
+        metrics = evaluate_event(scene, history, profile, meta, meta["end_event"])
+    else:
+        metrics = evaluate(scene, history, profile, meta, meta["actor"], meta["receiver"], 1.0)
     return "", float(rolling(metrics["gap"]))
 
 
 def rank(fixed, response):
-    """Sweep response weights on a common feasible set. The unedited pass wins ties."""
+    """Sweep response weights on a common feasible set. The unedited run wins ties."""
     scores = (
         np.column_stack([fixed, response]) if response is not None else np.array(fixed)[:, None]
     )
     scores = scores.astype(float)
     eligible = np.flatnonzero(np.isfinite(scores).all(1))
     if not len(eligible) or eligible[0] != 0:
-        raise ValueError("The unchanged pass is not scorable over the requested interval")
+        raise ValueError("The unchanged run is not scorable over the requested interval")
     values = scores[eligible]
     winner = int(eligible[values.mean(1).argmin()])
     rows = []
@@ -123,7 +126,7 @@ def rank(fixed, response):
 
 
 def search(base, history, profile, meta, react=None, workers=1, controls=CONTROLS):
-    """A pass is assumed. Response weights are sensitivity parameters, not estimates."""
+    """The attack is fixed. Response weights are sensitivity parameters, not estimates."""
     fixed, response = scenarios(base, profile, meta["defender"], controls, react)
     compute = partial(score, history=history, profile=profile, meta=meta)
     paths = fixed if response is None else np.concatenate([fixed, response])

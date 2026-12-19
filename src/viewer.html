@@ -12,6 +12,7 @@ main {width:min(100vw,calc((100vh - 120px)*16/9)); min-width:min(100vw,520px)}
 header,footer {display:flex; align-items:center; gap:16px; padding:12px 4px}
 h1 {margin:0; font-size:19px}
 #info {margin-left:auto; color:#485d76}
+#duration {width:auto; background:#fff; color:#164cb5; padding:0 10px; border:1px solid #bad0ee}
 canvas {display:block; width:100%; height:auto; cursor:pointer; touch-action:manipulation}
 button {font:inherit; font-weight:600; border:none; color:white; background:#164cb5;
         border-radius:6px; width:76px; height:34px; cursor:pointer}
@@ -22,7 +23,7 @@ output {font-variant-numeric:tabular-nums; font-weight:600}
 </head>
 <body>
 <main>
-<header><h1>@TITLE@</h1><span id="info"></span></header>
+<header><h1>@TITLE@</h1><span id="info"></span><button id="duration" type="button" hidden></button></header>
 <canvas id="film" width="1920" height="1080" tabindex="0" aria-label="@TITLE@. Click or press space to play. Use arrow keys to step."></canvas>
 <footer>
 <button type="button" id="play">Play</button>
@@ -59,41 +60,69 @@ function place(points,ball,R){
  }
  return chosen
 }
-function layout(doc){
- const {panels,end,n}=doc,scale=n===3?25.6:33,r=n===3?17.5:22,rad=r+(n===3?7.25:9)+3.5;
-
+function layout(scale){
+ const rad=r+ballR+3.5;
  return panels.map(p=>{
-  const path=k=>Array.from({length:end*8+1},(_,f)=>{
-   const i=f>>3,u=f%8/8,a=p.x[i][k],b=p.x[Math.min(i+1,end)][k];
+  const path=k=>Array.from({length:end*stride+1},(_,f)=>{
+   const i=Math.floor(f/stride),u=f/stride-i,a=p.x[i][k],b=p.x[Math.min(i+1,end)][k];
    return [scale*(a[0]+(b[0]-a[0])*u),-scale*(a[1]+(b[1]-a[1])*u)]
   });
-  const b=path(22);
-  return Object.fromEntries([0,8,16].map(k=>[k,place(path(k),b,rad)]))
+  const b=path(22),ids=jerseys.map(([id])=>id);
+  const points=Object.fromEntries(ids.map(id=>[id,path(id)]));
+  const shifts=Object.fromEntries(ids.map(id=>[id,place(points[id],b,rad)]));
+  if(PLAY.views){
+   // Push overlapping labels apart without moving the actual tracks or the ball.
+   const pos=(i,t)=>points[i][t].map((x,j)=>x+shifts[i][t][j]);
+   for(let sweep=0;sweep<16;sweep++)for(let j=0;j<b.length;j++){
+    const t=sweep%2?j:b.length-j-1;
+    // Smooth displacements across time before reapplying the separation constraints.
+    if(sweep)for(const i of ids)for(let a=0;a<2;a++){
+     const s=shifts[i];
+     s[t][a]=.49*(s[Math.max(0,t-1)][a]+s[Math.min(b.length-1,t+1)][a]);
+    }
+    for(let step=0;step<(sweep===15?18:2);step++){
+     let overlap=false;
+     const push=(i,j,distance)=>{
+      const a=pos(i,t),o=j===22?b[t]:pos(j,t),u=a[0]-o[0],v=a[1]-o[1];
+      const l=Math.hypot(u,v),gap=distance-l;
+      if(gap<.05)return;
+      overlap=true;
+      const ang=Math.atan2(v,u),dr=gap*(j===22?1:.5);
+      const dx=dr*Math.cos(ang),dy=dr*Math.sin(ang);
+      shifts[i][t][0]+=dx;shifts[i][t][1]+=dy;
+      if(j!==22){shifts[j][t][0]-=dx;shifts[j][t][1]-=dy}
+     };
+     for(const i of ids)for(const j of ids)if(i<j)push(i,j,2*r+3);
+     for(const i of ids)push(i,22,rad);
+     if(!overlap)break;
+    }
+   }
+  }
+  return shifts;
  });
 }
 
-const SHIFTS=layout(PLAY);
-'use strict';
 // The world coordinates are in metres. Camera and colour scales stay fixed.
 const canvas=document.getElementById('film'),c=canvas.getContext('2d',{alpha:false});
-const {n,end,panels,field}=PLAY,grid=n===3;
-const fps=24,hold=12,stride=8,frames=hold+end*stride+20,poster=hold+stride*Math.min(end,16);
-const button=document.getElementById('play'),slider=document.getElementById('time');
-const stamp=document.getElementById('stamp');
-slider.max=end;
-document.getElementById('info').textContent=PLAY.model+' · Draw '+PLAY.draw;
-document.getElementById('legend').textContent=grid
-  ? 'Red  #17 and #19  ·  Blue  #21  ·  Black  ball'
-  : 'Blue  defensive reach  ·  Amber  exposure  ·  Lower gap means better coverage';
+const {n,panels,field}=PLAY,grid=n===3;
+const fps=24,hold=12;
+const jerseys=PLAY.jerseys||[[8,'17'],[0,'19'],[16,'21']],defender=PLAY.defender??16;
+const shirt=jerseys.find(([id])=>id===defender)[1];
 const red='#d82e3d',blue='#1c51cf',green='#008762',ink='#182c44';
+const team=i=>i<11?red:blue;
+let k,cx,cy,end,stride,frames,poster,r,ballR,shifts;
+const button=document.getElementById('play'),slider=document.getElementById('time');
+const stamp=document.getElementById('stamp'),duration=document.getElementById('duration');
+document.getElementById('info').textContent=PLAY.model+' · Draw '+PLAY.draw;
+const numbers=color=>jerseys.filter(([i])=>team(i)===color).map(([i,no])=>'#'+no).join(', ');
+document.getElementById('legend').textContent=grid
+  ? 'Red  '+numbers(red)+'  ·  Blue  '+numbers(blue)+'  ·  Black  ball'
+  : 'Blue  defensive reach  ·  Amber  exposure  ·  Lower gap means better coverage';
 const plus=(a,b,t)=>a+(b-a)*t;
 const mix=([a,b],[u,v],f)=>[plus(a,u,f),plus(b,v,f)];
 const clamp=(t,lo=0,hi=1)=>Math.max(lo,Math.min(hi,t));
 const cellW=1920/n,cellH=1080/n,edge=grid?4:5,w=cellW-2*edge,h=cellH-2*edge;
-const k=grid?25.6:33.0,cx=grid?17:16.9,cy=grid?48.9:48;
 const at=([x,y])=>[w*.5+k*(x-cx),h*.5-k*(y-cy)];
-const jerseys=[[8,'17'],[0,'19'],[16,'21']];
-const r=grid?17.5:22,ballR=grid?7.25:9;
 function disc([x,y],radius,color,line,width){
  c.beginPath();c.arc(x,y,radius,0,Math.PI*2);
  if(color){c.fillStyle=color;c.fill()}
@@ -114,7 +143,7 @@ function title(i,p,t){
   const x=19,y=25;
   let v=x;
   if(i===0||i===8){
-   const role=i===0?'Carry':'Pass';
+   const role=p.name;
    print(role,x,y,font(26));v+=c.measureText(role).width+13
   }
   const col=i===0||i===8?'#485d76':ink;
@@ -126,11 +155,21 @@ function title(i,p,t){
  }
 }
 function pitch(){
- const segment=(p,q)=>line([at(p),at(q)],'#9dabbc',grid?1.9:2.1);
- segment([0,54.16],[16.5,54.16]);segment([16.5,54.16],[16.5,13.84]);
- segment([0,43.16],[5.5,43.16]);segment([5.5,43.16],[5.5,24.84]);
- c.beginPath();c.arc(...at([11,34]),9.15*k,-Math.acos(5.5/9.15),0);
- c.lineWidth=grid?1.9:2.1;c.strokeStyle='#9dabbc';c.stroke()
+ const color='#9dabbc',width=grid?1.6:1.9;
+ const box=(x,y,X,Y)=>line([[x,y],[x,Y],[X,Y],[X,y],[x,y]].map(at),color,width);
+ box(0,0,105,68);
+ line([at([52.5,0]),at([52.5,68])],color,width);
+ disc(at([52.5,34]),9.15*k,null,color,width);
+ disc(at([52.5,34]),2.5,color);
+ for(const x of [0,105]){
+  const s=x===0?1:-1,a=x===0?0:Math.PI,h=Math.acos(5.5/9.15);
+  box(x,13.84,x+s*16.5,54.16);
+  box(x,24.84,x+s*5.5,43.16);
+  box(x,30.34,x-s*1.25,37.66);
+  const spot=at([x+s*11,34]);
+  disc(spot,2.5,color);
+  c.beginPath();c.arc(...spot,9.15*k,a-h,a+h);c.stroke()
+ }
 }
 // A shared linear reach scale and one exposure scale for all scenarios.
 // The third channel was companded once at export, after probability weighting.
@@ -148,6 +187,7 @@ function channel(p,i){
  return p.fields[i]=arr;
 }
 function heat(p,t,next,u){
+ if(p.gap[next]===null)next=t;
  const a=channel(p,t),b=channel(p,next),dst=buf.data;
  const {step,left,top,w:W,h:H}=field;
  const reach=new Float32Array(W*H);
@@ -168,7 +208,7 @@ function heat(p,t,next,u){
  c.imageSmoothingEnabled=true;
  c.imageSmoothingQuality='medium';
  c.drawImage(layer,...at([left,top]),W*k*step,H*k*step);
- // Isoline for #21's own 1.35 s reach, before opponent contest.
+ // Individual 1.35 s reach, before opponent contest.
  c.beginPath();
  const [x0,y0]=at([left+step*.5,top-step*.5]),q=step*k;
  for(let j=0;j<H-1;j++)for(let i=0;i<W-1;i++){
@@ -198,11 +238,13 @@ function fan(paths){
  for(let path of pts)line(path,'#03896d85',2);
  for(let path of pts)disc(path.at(-1),4.5,'#ffffff',green,1.8)
 }
-function badge(p,shift,num){
+function badge(p,shift,id,num){
  const pos=[p[0]+shift[0],p[1]+shift[1]];
- if(Math.hypot(...shift)>r)line([p,pos],'#7c8da0',1.8);
- disc(pos,r,num==='21'?blue:red,'white',grid?2.8:3.2);
- print(num,pos[0],pos[1]+.8,font(grid?19:24),'#ffffff','center')
+ if(Math.hypot(...shift)>r){
+  line([p,pos],team(id),1.6);disc(p,2.5,team(id),'white',1)
+ }
+ disc(pos,r,team(id),'white',grid?2.5:2.9);
+ print(num,pos[0],pos[1]+.8,font(Math.round(r*1.1)),'#ffffff','center')
 }
 function panel(p,i,t,next,u){
  c.save();
@@ -211,23 +253,30 @@ function panel(p,i,t,next,u){
  c.fillStyle='#fff';c.fillRect(0,0,w,h);
  if(!grid && p.gap[t]!==null)heat(p,t,next,u);
  pitch();
- const scene=p.x,run=!grid&&i>=2;
+ if(PLAY.views){
+  const h=grid?48:75,mask=c.createLinearGradient(0,0,0,h);
+  mask.addColorStop(0,'#fff');mask.addColorStop(.75,'#fffffff2');mask.addColorStop(1,'#ffffff00');
+  c.fillStyle=mask;c.fillRect(0,0,w,h);
+ }
+ const scene=p.x.slice(0,end+1),run=!grid&&i>=2;
  const current=id=>at(mix(scene[t][id],scene[next][id],u));
  const trail=id=>[...scene.slice(0,t+1).map(row=>at(row[id])),current(id)];
  if(p.fan)fan(p.fan);
  // The heavy segment is elapsed travel, the light segment the remaining run.
- const path=scene.map(row=>at(row[16]));
+ const path=scene.map(row=>at(row[defender]));
  const col=run?green:blue;
  line(path,'#ffffffd9',grid?5:7);line(path,run?'#3db58e':'#9db5e9',grid?3.3:4.5);
  disc(path.at(-1),grid?4.1:5.3,'#ffffff',col,grid?2:2.5);
- line(trail(16),col,grid?4.8:6);
- for(let id of [0,8]){
+ line(trail(defender),col,grid?4.8:6);
+ for(const [id] of jerseys)if(id!==defender){
+  if(PLAY.views)line(scene.map(row=>at(row[id])),team(id)+'66',grid?2.3:3.1);
   line(trail(id),'#ffffffad',grid?4.8:6);
-  line(trail(id),'#dd4453c9',grid?2.8:3.5)
+  line(trail(id),team(id),grid?2.8:3.5)
  }
  const ball=current(22);
  line(trail(22),'#ffffffe8',grid?5.5:7.2);line(trail(22),'#15181e',grid?2.7:3.5);
- for(const [id,no] of jerseys)badge(current(id),SHIFTS[i][id][Math.round((t+u)*stride)],no);
+ if(PLAY.views)for(const [id] of jerseys)disc(at(scene[0][id]),grid?3.5:4.5,id===defender?col:team(id),'white',1.1);
+ for(const [id,no] of jerseys)badge(current(id),shifts[i][id][Math.round((t+u)*stride)],id,no);
  disc(ball,ballR,'#000000','#ffffff',grid?2.1:2.7);
  title(i,p,t);
  c.restore();
@@ -242,14 +291,33 @@ function draw(f){
  if(!grid&&panels.length===3){
   c.fillStyle='#f7f9fc';c.fillRect(965,545,w,h);
   print('Fixed surroundings',1012,650,font(44));
-  print('Only #21 changes course.',1012,720,font(34,500));
+  print('Only #'+shirt+' changes course.',1012,720,font(34,500));
   print('Mean team gap over '+(end/10).toFixed(1)+' s',1012,855,font(29,500));
   print(PLAY.before.toFixed(2)+'  →  '+PLAY.after.toFixed(2),1012,940,font(54),green)
  }
 }
-window.film={draw,frames,fps,poster};
-draw(0);
 let playing=false,offset=0,since=0,animation;
+function view(i){
+ if(playing)toggle();
+ const views=PLAY.views||[{k:grid?25.6:33,cx:grid?17:16.9,cy:grid?48.9:48,end:PLAY.end}];
+ ({k,cx,cy,end}=views[i]);
+ stride=end>22?4:8;
+ frames=hold+end*stride+20;
+ poster=hold+stride*Math.min(end,16);
+ r=grid?(end>22?13.5:PLAY.views?15.6:17.5):PLAY.views?18.2:22;
+ ballR=grid?(end>22?5.45:PLAY.views?6.25:7.25):PLAY.views?7.8:9;
+ shifts=layout(k);
+ slider.max=end;
+ if(views.length>1){
+  duration.hidden=false;
+  duration.textContent='Show '+(views[1-i].end/10).toFixed(1)+' s';
+  duration.onclick=()=>view(1-i)
+ }
+ offset=0;
+ window.film={draw,frames,fps,poster};
+ draw(0);
+}
+view(0);
 function loop(now){
  if(!playing)return;
  draw(Math.floor(offset+(now-since)*fps/1000)%frames);
@@ -275,7 +343,7 @@ slider.addEventListener('input',()=>seek(Number(slider.value)));
 button.addEventListener('click',toggle);
 canvas.addEventListener('click',toggle);
 document.addEventListener('keydown',e=>{
- if(e.code==='Space'){e.preventDefault();toggle()}
+ if(e.code==='Space'&&e.target!==duration){e.preventDefault();toggle()}
  if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
   e.preventDefault();
   seek(Number(slider.value)+(e.key==='ArrowRight'?1:-1))

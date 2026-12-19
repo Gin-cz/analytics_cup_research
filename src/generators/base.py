@@ -13,8 +13,8 @@ class Condition(NamedTuple):
     history: Tensor  # [batch, 108, 23, 2], 10 Hz
     detected: Tensor  # [batch, 108, 23]
     actor: Tensor
-    receiver: Tensor  # -1 allowed for carry
-    action: Tensor  # 0 = carry, 1 = pass in one second
+    receiver: Tensor  # Legacy slot or event-model [B,23] pass mass by slot
+    action: Tensor  # Legacy carry/pass scalar or [B,4] carry, pass, shot, kick seconds
 
     def repeat(self, copies):
         return Condition(*(x.repeat_interleave(copies, 0) for x in self))
