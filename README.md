@@ -2,29 +2,35 @@
 
 ## Abstract
 
-DefendFlow uses generative flow matching to simulate alternative attacks. It optimizes one defender’s run by minimizing **Team Gap**, a measure of the defensive tasks the team leaves uncovered.
+DefendFlow examines the value of a defensive run in the observed play and under counterfactual interventions. We use generative flow matching to simulate alternatives, such as replacing a carry with a pass. We then compare runs to see how a defender could pressure the receiver while minimizing **Team Gap**, a score that quantifies gaps in team coverage.
 
 ## Introduction
 
-**When should a defender leave the ball carrier to close down a potential receiver?** Moving early can deny the receiver space but open a route to goal. If a teammate already covers the receiver, a second defender may be more useful elsewhere.
+Much of defensive analysis starts with the actions and positions recorded in a match. [VAEP](https://arxiv.org/abs/1802.07127) values the defensive contribution of an action by how much it reduces the estimated risk of conceding. Using tracking data, [Forcher et al.](https://doi.org/10.1080/24733938.2022.2158213) measure the pressure defenders put on the ball carrier and nearby attackers.
 
-Tracking data capture only the play that unfolded. We explore alternatives by varying the attack from the same starting positions, then changing one defender’s run while holding the attacking decision fixed.
+Good defending can also prevent a threat from developing. A full-back who tracks a winger may discourage a pass, leaving the ball carrier to dribble on. [DEFCON](https://arxiv.org/abs/2512.10355) gives defenders credit for deterring dangerous options.
+
+**What if the ball carrier had played that pass anyway?** DefendFlow simulates the pass from the same starting positions. We can then test whether the full-back could pressure the winger at the first touch and what an earlier run would leave open through the middle.
 
 ## Method
 
-### 1. A distribution path from carry to pass
+### 1. Distribution paths for interventions
 
-Fix the tracking history $H$, ball carrier $a$ and potential receiver $r$. Let $P_\lambda$ be the distribution of joint player and ball trajectories $Y_\lambda = G_\theta(H,a,r,\lambda,Z)$ generated from noise $Z$. Varying the action condition $\lambda$ from 0 to 1 traces a path from a carry to a pass attempt.
+An intervention changes an attacking decision while keeping the observed history $H$ fixed. At each condition $c_\lambda$, the generator uses noise $Z$ to produce joint player and ball trajectories $Y_\lambda = G_\theta(H,c_\lambda,Z)$. As $\lambda$ varies from 0 to 1, their distribution $P_\lambda$ traces a path between two attacking alternatives.
 
 $$
 P_0 \longrightarrow P_\lambda \longrightarrow P_1
 $$
 
-We interpolate the action embeddings as $e_\lambda = (1-\lambda)e_0 + \lambda e_1$ and scale the receiver cues by $\lambda$. At each setting, the [flow matching model](src/generators/flow_matching.py) transforms the same noise draw into velocity corrections for a new joint forecast.
+In a **carry-to-pass intervention**, $P_0$ describes plays in which the carrier keeps the ball and $P_1$ describes attempts to pass to a chosen teammate. Our [flow matching model](src/generators/flow_matching.py) interpolates the action embeddings as $e_\lambda = (1-\lambda)e_0 + \lambda e_1$ and scales the receiver cues by $\lambda$.
+
+**What does $P_{0.5}$ mean?** There is no “half-pass” in football. At $\lambda=0.5$, the model gives the carry and pass embeddings equal weight. Varying the noise at this setting samples complete plays from $P_{0.5}$. Equal weights do not imply a 50% chance of passing.
 
 ![Joint trajectories of players and the ball from carry to pass.](assets/trajectories.png)
 
-**Figure 1.** As the attack shifts from a carry to a pass, the ball (black) moves towards the receiver and the defender (blue) changes course.
+**Figure 1.** The centre panel shows one sample from $P_{0.5}$. All nine panels share the same noise draw. Follow the ball (black) and the defender (blue) as the attacking condition changes.
+
+We also tested five other interventions by replacing a carry or a pass with a shot, switching the intended receiver, and varying the timing of a pass or a shot.
 
 ### 2. Team Gap
 
@@ -38,7 +44,7 @@ Here $C_{k,t}$ measures how well the defence covers task $k$ at time $t$, from 0
 
 ### 3. Defensive run optimization
 
-For a given pass attempt, the [planner](src/planner.py) compares feasible runs, including the original run. For each candidate $u$, the other players and the ball either follow their original trajectories ($F_u$) or respond to the proposed run ($R_u$).
+For a given attack, the [planner](src/planner.py) compares feasible runs, including the original run. For each candidate $u$, the other players and the ball either follow their original trajectories ($F_u$) or respond to the proposed run ($R_u$).
 
 $$
 J_p(u) = (1-p)\bar{g}(F_u) + p\bar{g}(R_u)
